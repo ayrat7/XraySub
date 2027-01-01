@@ -3,6 +3,8 @@
 #import <signal.h>
 #import <fcntl.h>
 #import <sys/wait.h>
+#import <netdb.h>
+#import <arpa/inet.h>
 extern char **environ;
 extern int proc_pidpath(int, void *, uint32_t);
 #define UD [NSUserDefaults standardUserDefaults]
@@ -71,6 +73,35 @@ static NSDictionary *Parse(NSString *link) {
     return out ? @{@"name": name.length ? name : link, @"out": out} : nil;
 }
 
+static NSString *Resolve(NSString *host) {
+    struct addrinfo hint = {0}, *res = NULL;
+    hint.ai_family = AF_INET; hint.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.UTF8String, NULL, &hint, &res) || !res) return nil;
+    char ip[64];
+    inet_ntop(AF_INET, &((struct sockaddr_in *)res->ai_addr)->sin_addr, ip, sizeof ip);
+    freeaddrinfo(res);
+    return @(ip);
+}
+// возвращает nil при успехе
+static NSString *Helper(NSString *cmd, NSString *ip) {
+    NSString *bin = [NSBundle.mainBundle pathForResource:@"helper" ofType:nil];
+    char *a[] = {(char *)bin.UTF8String, (char *)cmd.UTF8String, (char *)ip.UTF8String, NULL};
+    int fd[2]; if (pipe(fd)) return @"pipe";
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
+    posix_spawn_file_actions_addclose(&fa, fd[0]);
+    pid_t p; int st = 0;
+    int err = posix_spawn(&p, a[0], &fa, NULL, a, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fd[1]);
+    char buf[512] = {0};
+    if (!err) { waitpid(p, &st, 0); fcntl(fd[0], F_SETFL, O_NONBLOCK); read(fd[0], buf, sizeof buf - 1); }
+    close(fd[0]);
+    if (err) return @(strerror(err));
+    return st ? [NSString stringWithFormat:@"Помощник: %s (код %d)", buf, st] : nil;
+}
+
 @interface List : UITableViewController
 @property NSArray *servers;
 @end
@@ -120,6 +151,7 @@ static NSDictionary *Parse(NSString *link) {
     }] resume];
 }
 - (void)stop {
+    Helper(@"stop", @"");
     pid_t p = (pid_t)[UD integerForKey:@"pid"];
     char path[4096] = {0};
     if (p > 0 && proc_pidpath(p, path, sizeof(path)) > 0 && strstr(path, "XraySub.app/xray")) { kill(p, SIGTERM); waitpid(p, NULL, 0); }
@@ -140,10 +172,20 @@ static NSDictionary *Parse(NSString *link) {
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)i {
     [self stop];
+    NSData *raw = [NSJSONSerialization dataWithJSONObject:self.servers[i.row][@"out"] options:0 error:nil];
+    NSMutableDictionary *out = [NSJSONSerialization JSONObjectWithData:raw options:NSJSONReadingMutableContainers error:nil];
+    NSMutableDictionary *node = [(out[@"settings"][@"vnext"] ?: out[@"settings"][@"servers"]) firstObject];
+    NSString *host = node[@"address"], *ip = Resolve(host);
+    if (!ip) { [self msg:@"Не найден IPv4 сервера"]; return; }
+    node[@"address"] = ip;
+    for (NSString *k in @[@"tlsSettings", @"realitySettings"]) {
+        NSMutableDictionary *t = out[@"streamSettings"][k];
+        if (t && ![t[@"serverName"] length]) t[@"serverName"] = host;
+    }
     NSDictionary *cfg = @{@"log": @{@"loglevel": @"warning"}, @"inbounds": @[
         @{@"listen": @"127.0.0.1", @"port": @10809, @"protocol": @"http"},
         @{@"listen": @"127.0.0.1", @"port": @10808, @"protocol": @"socks", @"settings": @{@"udp": @YES}}],
-        @"outbounds": @[self.servers[i.row][@"out"]]};
+        @"outbounds": @[out]};
     [[NSJSONSerialization dataWithJSONObject:cfg options:0 error:nil] writeToFile:DIR @"/config.json" atomically:YES];
     NSString *bin = [NSBundle.mainBundle pathForResource:@"xray" ofType:nil];
     char *argv[] = {(char *)bin.UTF8String, "run", "-c", (char *)(DIR @"/config.json").UTF8String, NULL};
@@ -158,6 +200,8 @@ static NSDictionary *Parse(NSString *link) {
     [UD setInteger:p forKey:@"pid"];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (waitpid(p, NULL, WNOHANG) == p) { [self log]; return; }
+        NSString *fail = Helper(@"start", ip);
+        if (fail) { [self stop]; [self msg:fail]; return; }
         [UD setObject:self.servers[i.row][@"name"] forKey:@"active"]; [self.tableView reloadData];
     });
 }

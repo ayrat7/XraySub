@@ -15,18 +15,28 @@ jobs:
           SDK=$(xcrun -sdk iphoneos --show-sdk-path)
           CC="$(xcrun -sdk iphoneos -f clang) -isysroot $SDK -arch arm64 -miphoneos-version-min=12.0" \
           GOOS=ios GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o ../xray ./main
+      - name: Build tun2socks
+        run: |
+          git clone --depth 1 -b v2.4.1 https://github.com/xjasonlyu/tun2socks t2s
+          cd t2s
+          SDK=$(xcrun -sdk iphoneos --show-sdk-path)
+          CC="$(xcrun -sdk iphoneos -f clang) -isysroot $SDK -arch arm64 -miphoneos-version-min=12.0" \
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o ../tun2socks .
       - name: Build app and deb
         run: |
           APP=pkg/Applications/XraySub.app
           mkdir -p $APP pkg/DEBIAN
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 -fobjc-arc \
             -framework UIKit -framework Foundation main.m -o $APP/XraySub
-          cp Info.plist xray $APP/
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 helper.c -o $APP/helper
+          cp Info.plist xray tun2socks $APP/
+          ldid -Sent.xml $APP/helper
+          ldid -Sent.xml $APP/tun2socks
           ldid -Sent.xml $APP/XraySub
           ldid -Sent.xml $APP/xray
-          chmod 755 $APP/XraySub $APP/xray
-          printf 'Package: com.example.xraysub\nName: XraySub\nVersion: 0.1\nArchitecture: iphoneos-arm\nMaintainer: me\nDescription: Xray subscription client\n' > pkg/DEBIAN/control
-          printf '#!/bin/sh\nuicache\nexit 0\n' > pkg/DEBIAN/postinst
+          chmod 755 $APP/XraySub $APP/xray $APP/tun2socks
+          printf 'Package: com.example.xraysub\nName: XraySub\nVersion: 0.2\nDepends: network-cmds\nArchitecture: iphoneos-arm\nMaintainer: me\nDescription: Xray subscription client\n' > pkg/DEBIAN/control
+          printf '#!/bin/sh\nchown root:wheel /Applications/XraySub.app/helper\nchmod 6755 /Applications/XraySub.app/helper\nuicache\nexit 0\n' > pkg/DEBIAN/postinst
           chmod 755 pkg/DEBIAN/postinst
           dpkg-deb --root-owner-group -Zgzip -b pkg XraySub.deb
       - uses: actions/upload-artifact@v4
