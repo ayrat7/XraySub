@@ -37,7 +37,7 @@ jobs:
           ldid -Sent.xml $APP/XraySub
           ldid -Sent.xml $APP/xray
           chmod 755 $APP/XraySub $APP/xray $APP/tun2socks
-          printf 'Package: com.example.xraysub\nName: XraySub\nVersion: 0.2\nDepends: network-cmds\nArchitecture: iphoneos-arm\nMaintainer: me\nDescription: Xray subscription client\n' > pkg/DEBIAN/control
+          printf 'Package: com.example.xraysub\nName: XraySub\nVersion: 0.3\nDepends: network-cmds\nArchitecture: iphoneos-arm\nMaintainer: me\nDescription: Xray subscription client\n' > pkg/DEBIAN/control
           printf '#!/bin/sh\nchown root:wheel /Applications/XraySub.app/helper\nchmod 6755 /Applications/XraySub.app/helper\nuicache\nexit 0\n' > pkg/DEBIAN/postinst
           chmod 755 pkg/DEBIAN/postinst
           dpkg-deb --root-owner-group -Zgzip -b pkg XraySub.deb
