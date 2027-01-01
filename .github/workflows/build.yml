@@ -1,0 +1,33 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  deb:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.20.14', cache: false }
+      - run: brew install ldid dpkg
+      - name: Build xray
+        run: |
+          git clone --depth 1 -b v1.8.3 https://github.com/XTLS/Xray-core core
+          cd core
+          SDK=$(xcrun -sdk iphoneos --show-sdk-path)
+          CC="$(xcrun -sdk iphoneos -f clang) -isysroot $SDK -arch arm64 -miphoneos-version-min=12.0" \
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o ../xray ./main
+      - name: Build app and deb
+        run: |
+          APP=pkg/Applications/XraySub.app
+          mkdir -p $APP pkg/DEBIAN
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 -fobjc-arc \
+            -framework UIKit -framework Foundation main.m -o $APP/XraySub
+          cp Info.plist xray $APP/
+          ldid -Sent.xml $APP/XraySub
+          ldid -Sent.xml $APP/xray
+          chmod 755 $APP/XraySub $APP/xray
+          printf 'Package: com.example.xraysub\nName: XraySub\nVersion: 0.1\nArchitecture: iphoneos-arm\nMaintainer: me\nDescription: Xray subscription client\n' > pkg/DEBIAN/control
+          printf '#!/bin/sh\nuicache\nexit 0\n' > pkg/DEBIAN/postinst
+          chmod 755 pkg/DEBIAN/postinst
+          dpkg-deb --root-owner-group -Zgzip -b pkg XraySub.deb
+      - uses: actions/upload-artifact@v4
+        with: { name: XraySub, path: XraySub.deb }
